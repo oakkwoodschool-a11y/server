@@ -144,6 +144,19 @@ app.get('/admissions/stats', async (req, res) => {
     res.status(500).json({ success: false, message: err.message });
   }
 });
+//get all admissions
+app.get('/admissions', async (req, res) => {
+  try {
+    const admissions = await Admission.find().sort({ submittedAt: -1 });
+    res.json({
+      success: true,
+      count: admissions.length,
+      data: admissions
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
 
 // Health check
 app.get('/health', (req, res) => {
