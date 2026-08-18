@@ -8,8 +8,8 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const MONGODB_URI = process.env.MONGODB_URI;
 
-const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'OakkWood%15';
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim();
+const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || 'Oakkwood%15').trim();
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'oakk-wood-admin-secret';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_SETTINGS = {
