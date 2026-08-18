@@ -43,15 +43,16 @@ mongoose.connection.on('disconnected', () => {
 
 // ---- Admission Schema ----
 const admissionSchema = new mongoose.Schema({
-  studentName:    { type: String, required: true, trim: true },
-  dateOfBirth:    { type: String, required: true },
-  gender:         { type: String, required: true, enum: ['male', 'female', 'other'] },
-  classApplied:   { type: String, required: true },
+  inquiryType:    { type: String, default: 'admission', enum: ['admission', 'contact'] },
+  studentName:    { type: String, default: '', trim: true },
+  dateOfBirth:    { type: String, default: '' },
+  gender:         { type: String, default: '', enum: ['male', 'female', 'other', ''] },
+  classApplied:   { type: String, default: '' },
   previousSchool: { type: String, default: '' },
   parentName:     { type: String, required: true, trim: true },
   parentPhone:    { type: String, required: true },
   parentEmail:    { type: String, required: true, lowercase: true, trim: true },
-  address:        { type: String, required: true },
+  address:        { type: String, default: '' },
   message:        { type: String, default: '' },
   applicationId:  { type: String, unique: true },
   status:         { type: String, default: 'pending', enum: ['pending', 'reviewed', 'accepted', 'rejected'] },
@@ -235,18 +236,13 @@ app.patch('/admissions/:id/status', requireAdmin, async (req, res) => {
   }
 });
 
-// POST /admissions — Submit new admission
+// POST /admissions — Submit admission or contact inquiry
 app.post('/admissions', async (req, res) => {
   if (!dbReady(res)) return;
 
   try {
     const settings = await getSettingsDoc();
-    if (!settings.admissionsOpen) {
-      return res.status(403).json({
-        success: false,
-        message: 'Admissions are currently closed. Please contact the school at 7409293125.'
-      });
-    }
+    const inquiryType = settings.admissionsOpen ? 'admission' : 'contact';
 
     const {
       studentName, dateOfBirth, gender, classApplied, previousSchool,
@@ -254,40 +250,51 @@ app.post('/admissions', async (req, res) => {
     } = req.body;
 
     const errors = [];
-    if (!studentName || studentName.trim().length < 2) errors.push('Student name is required (min 2 chars)');
-    if (!dateOfBirth) errors.push('Date of birth is required');
-    if (!gender || !['male', 'female', 'other'].includes(gender)) errors.push('Valid gender is required');
-    if (!classApplied) errors.push('Class applied is required');
-    if (!parentName || parentName.trim().length < 2) errors.push('Parent name is required (min 2 chars)');
+    if (!parentName || parentName.trim().length < 2) {
+      errors.push(inquiryType === 'contact' ? 'Name is required (min 2 chars)' : 'Parent name is required (min 2 chars)');
+    }
     if (!parentPhone || !/^\d{10,}$/.test(parentPhone)) errors.push('Valid phone number is required (min 10 digits)');
     if (!parentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parentEmail)) errors.push('Valid email address is required');
-    if (!address || address.trim().length < 10) errors.push('Full address is required (min 10 chars)');
+
+    if (inquiryType === 'admission') {
+      if (!studentName || studentName.trim().length < 2) errors.push('Student name is required (min 2 chars)');
+      if (!dateOfBirth) errors.push('Date of birth is required');
+      if (!gender || !['male', 'female', 'other'].includes(gender)) errors.push('Valid gender is required');
+      if (!classApplied) errors.push('Class applied is required');
+      if (!address || address.trim().length < 10) errors.push('Full address is required (min 10 chars)');
+    } else if (!message || message.trim().length < 10) {
+      errors.push('Message is required (min 10 chars)');
+    }
 
     if (errors.length > 0) {
       return res.status(400).json({ success: false, errors });
     }
 
     const admission = new Admission({
-      studentName: studentName.trim(),
-      dateOfBirth,
-      gender,
-      classApplied,
+      inquiryType,
+      studentName: inquiryType === 'admission' ? studentName.trim() : parentName.trim(),
+      dateOfBirth: inquiryType === 'admission' ? dateOfBirth : '',
+      gender: inquiryType === 'admission' ? gender : '',
+      classApplied: inquiryType === 'admission' ? classApplied : 'contact',
       previousSchool: previousSchool || '',
       parentName: parentName.trim(),
       parentPhone,
       parentEmail,
-      address: address.trim(),
+      address: inquiryType === 'admission' ? address.trim() : '',
       message: message || ''
     });
 
     await admission.save();
 
-    console.log(`New admission: ${admission.applicationId} — ${admission.studentName} (${admission.classApplied})`);
+    console.log(`New ${inquiryType}: ${admission.applicationId} — ${admission.parentName}`);
 
     res.status(201).json({
       success: true,
-      message: 'Application submitted successfully',
-      applicationId: admission.applicationId
+      message: inquiryType === 'admission'
+        ? 'Application submitted successfully'
+        : 'Message sent successfully',
+      applicationId: admission.applicationId,
+      inquiryType
     });
 
   } catch (err) {
