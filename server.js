@@ -2,10 +2,20 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const path = require('path');
+const crypto = require('crypto');
 require("dotenv").config();
 const app = express();
 const PORT = process.env.PORT || 3000;
 const MONGODB_URI = process.env.MONGODB_URI;
+
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'OakkWood%15';
+const ADMIN_SECRET = process.env.ADMIN_SECRET || 'oakk-wood-admin-secret';
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const DEFAULT_SETTINGS = {
+  admissionsOpen: true,
+  sessionLabel: '2026-2027'
+};
 
 if (!MONGODB_URI) {
   console.error('ERROR: MONGODB_URI environment variable is not set.');
@@ -23,7 +33,6 @@ mongoose.connect(MONGODB_URI, {
     console.warn('Server will continue running — admissions API may be unavailable until MongoDB is reachable.');
   });
 
-// Handle connection errors after initial connect
 mongoose.connection.on('error', err => {
   console.error('MongoDB runtime error:', err.message);
 });
@@ -49,7 +58,6 @@ const admissionSchema = new mongoose.Schema({
   submittedAt:    { type: Date, default: Date.now }
 });
 
-// Auto-generate application ID before saving
 admissionSchema.pre('save', function (next) {
   if (!this.applicationId) {
     const year = new Date().getFullYear();
@@ -61,33 +69,190 @@ admissionSchema.pre('save', function (next) {
 
 const Admission = mongoose.model('Admission', admissionSchema);
 
+const settingsSchema = new mongoose.Schema({
+  key: { type: String, unique: true, default: 'site' },
+  admissionsOpen: { type: Boolean, default: true },
+  sessionLabel: { type: String, default: '2026-2027', trim: true },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const Settings = mongoose.model('Settings', settingsSchema);
+
+async function getSettingsDoc() {
+  if (mongoose.connection.readyState !== 1) {
+    return { ...DEFAULT_SETTINGS };
+  }
+
+  let doc = await Settings.findOne({ key: 'site' });
+  if (!doc) {
+    doc = await Settings.create({ key: 'site', ...DEFAULT_SETTINGS });
+  }
+  return doc;
+}
+
+function publicSettings(doc) {
+  return {
+    admissionsOpen: Boolean(doc.admissionsOpen),
+    sessionLabel: doc.sessionLabel || DEFAULT_SETTINGS.sessionLabel
+  };
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  if (left.length !== right.length) {
+    crypto.timingSafeEqual(left, left);
+    return false;
+  }
+  return crypto.timingSafeEqual(left, right);
+}
+
+function createToken() {
+  const payload = Buffer.from(JSON.stringify({
+    user: ADMIN_USERNAME,
+    exp: Date.now() + TOKEN_TTL_MS
+  })).toString('base64url');
+  const signature = crypto.createHmac('sha256', ADMIN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function verifyToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return false;
+  const [payload, signature] = token.split('.');
+  const expected = crypto.createHmac('sha256', ADMIN_SECRET).update(payload).digest('base64url');
+  if (!safeEqual(signature, expected)) return false;
+
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return data.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function requireAdmin(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (!verifyToken(token)) {
+    return res.status(401).json({ success: false, message: 'Unauthorized. Please log in again.' });
+  }
+  next();
+}
+
+function dbReady(res) {
+  if (mongoose.connection.readyState === 1) return true;
+  res.status(503).json({
+    success: false,
+    message: 'Database is not connected. Please try again shortly or contact the school directly at 7409293125.'
+  });
+  return false;
+}
+
 // ---- Middleware ----
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
-// Serve static files from public/
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ---- API Routes ----
+// ---- Public settings ----
+app.get('/settings', async (req, res) => {
+  try {
+    const doc = await getSettingsDoc();
+    res.json({ success: true, ...publicSettings(doc) });
+  } catch (err) {
+    res.json({ success: true, ...DEFAULT_SETTINGS });
+  }
+});
 
-// POST /admissions — Submit new admission
-app.post('/admissions', async (req, res) => {
-  // Check if MongoDB is connected
-  if (mongoose.connection.readyState !== 1) {
-    return res.status(503).json({
-      success: false,
-      message: 'Database is not connected. Please try again shortly or contact the school directly at 7409293125.'
-    });
+// ---- Admin auth ----
+app.post('/admin/login', (req, res) => {
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
+
+  if (!safeEqual(username, ADMIN_USERNAME) || !safeEqual(password, ADMIN_PASSWORD)) {
+    return res.status(401).json({ success: false, message: 'Invalid username or password.' });
+  }
+
+  res.json({
+    success: true,
+    token: createToken(),
+    expiresIn: TOKEN_TTL_MS
+  });
+});
+
+app.put('/admin/settings', requireAdmin, async (req, res) => {
+  if (!dbReady(res)) return;
+
+  try {
+    const updates = { updatedAt: new Date() };
+
+    if (typeof req.body.admissionsOpen === 'boolean') {
+      updates.admissionsOpen = req.body.admissionsOpen;
+    }
+
+    if (typeof req.body.sessionLabel === 'string') {
+      const sessionLabel = req.body.sessionLabel.trim();
+      if (sessionLabel.length < 4 || sessionLabel.length > 32) {
+        return res.status(400).json({ success: false, message: 'Session must be between 4 and 32 characters.' });
+      }
+      updates.sessionLabel = sessionLabel;
+    }
+
+    const doc = await Settings.findOneAndUpdate(
+      { key: 'site' },
+      { $set: updates, $setOnInsert: { key: 'site' } },
+      { new: true, upsert: true }
+    );
+
+    res.json({ success: true, ...publicSettings(doc) });
+  } catch (err) {
+    console.error('Error updating settings:', err.message);
+    res.status(500).json({ success: false, message: 'Could not save settings.' });
+  }
+});
+
+app.patch('/admissions/:id/status', requireAdmin, async (req, res) => {
+  if (!dbReady(res)) return;
+
+  const allowed = ['pending', 'reviewed', 'accepted', 'rejected'];
+  const status = req.body.status;
+  if (!allowed.includes(status)) {
+    return res.status(400).json({ success: false, message: 'Invalid status.' });
   }
 
   try {
+    const admission = await Admission.findByIdAndUpdate(
+      req.params.id,
+      { status },
+      { new: true }
+    );
+    if (!admission) {
+      return res.status(404).json({ success: false, message: 'Application not found.' });
+    }
+    res.json({ success: true, data: admission });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /admissions — Submit new admission
+app.post('/admissions', async (req, res) => {
+  if (!dbReady(res)) return;
+
+  try {
+    const settings = await getSettingsDoc();
+    if (!settings.admissionsOpen) {
+      return res.status(403).json({
+        success: false,
+        message: 'Admissions are currently closed. Please contact the school at 7409293125.'
+      });
+    }
+
     const {
       studentName, dateOfBirth, gender, classApplied, previousSchool,
       parentName, parentPhone, parentEmail, address, message
     } = req.body;
 
-    // Basic validation
     const errors = [];
     if (!studentName || studentName.trim().length < 2) errors.push('Student name is required (min 2 chars)');
     if (!dateOfBirth) errors.push('Date of birth is required');
@@ -134,18 +299,18 @@ app.post('/admissions', async (req, res) => {
   }
 });
 
-// GET /admissions/stats — Basic stats
-app.get('/admissions/stats', async (req, res) => {
+app.get('/admissions/stats', requireAdmin, async (req, res) => {
   try {
     const total = await Admission.countDocuments();
     const pending = await Admission.countDocuments({ status: 'pending' });
-    res.json({ success: true, total, pending });
+    const accepted = await Admission.countDocuments({ status: 'accepted' });
+    res.json({ success: true, total, pending, accepted });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
-//get all admissions
-app.get('/admissions', async (req, res) => {
+
+app.get('/admissions', requireAdmin, async (req, res) => {
   try {
     const admissions = await Admission.find().sort({ submittedAt: -1 });
     res.json({
@@ -158,7 +323,6 @@ app.get('/admissions', async (req, res) => {
   }
 });
 
-// Health check
 app.get('/health', (req, res) => {
   res.json({
     status: 'ok',
@@ -167,12 +331,10 @@ app.get('/health', (req, res) => {
   });
 });
 
-// All other routes → serve the frontend
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// ---- Start Server ----
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Oakk Wood School server running on port ${PORT}`);
 });
