@@ -14,7 +14,8 @@ const ADMIN_SECRET = process.env.ADMIN_SECRET || 'oakk-wood-admin-secret';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_SETTINGS = {
   admissionsOpen: true,
-  sessionLabel: '2026-2027'
+  sessionLabel: '2026-2027',
+  schoolTimings: 'Mon – Sat: 8:00 AM – 2:30 PM'
 };
 
 if (!MONGODB_URI) {
@@ -74,6 +75,7 @@ const settingsSchema = new mongoose.Schema({
   key: { type: String, unique: true, default: 'site' },
   admissionsOpen: { type: Boolean, default: true },
   sessionLabel: { type: String, default: '2026-2027', trim: true },
+  schoolTimings: { type: String, default: 'Mon – Sat: 8:00 AM – 2:30 PM', trim: true },
   updatedAt: { type: Date, default: Date.now }
 });
 
@@ -94,7 +96,8 @@ async function getSettingsDoc() {
 function publicSettings(doc) {
   return {
     admissionsOpen: Boolean(doc.admissionsOpen),
-    sessionLabel: doc.sessionLabel || DEFAULT_SETTINGS.sessionLabel
+    sessionLabel: doc.sessionLabel || DEFAULT_SETTINGS.sessionLabel,
+    schoolTimings: doc.schoolTimings || DEFAULT_SETTINGS.schoolTimings
   };
 }
 
@@ -197,6 +200,14 @@ app.put('/admin/settings', requireAdmin, async (req, res) => {
         return res.status(400).json({ success: false, message: 'Session must be between 4 and 32 characters.' });
       }
       updates.sessionLabel = sessionLabel;
+    }
+
+    if (typeof req.body.schoolTimings === 'string') {
+      const schoolTimings = req.body.schoolTimings.trim();
+      if (schoolTimings.length < 4 || schoolTimings.length > 64) {
+        return res.status(400).json({ success: false, message: 'School timings must be between 4 and 64 characters.' });
+      }
+      updates.schoolTimings = schoolTimings;
     }
 
     const doc = await Settings.findOneAndUpdate(
